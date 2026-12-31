@@ -203,3 +203,24 @@ print(data.time) // MySQLTime?
 ```
 
 `MySQLData` is also used for sending data _to_ the server via parameterized values. To create `MySQLData` from a Swift type, use the available intializer methods. 
+
+---
+
+## tDb fork patches (`gabinlin1990/mysql-nio`, tag `1.10.0-tdb.1`)
+
+This fork carries a small patch set on top of upstream 1.10.0 (`ebd1736`) for
+the [tDb](https://github.com/gabinlin1990/tDb) MySQL client. One commit per
+fix, each naming its source; everything else is upstream as-is.
+
+| Commit subject | Source | What it fixes |
+|---|---|---|
+| Read the two-byte collation id in column definitions | vapor/mysql-nio PR #135 | Columns with a collation id above 255 (`utf8mb4_0900_as_cs` = 278, MariaDB `uca1400`) failed the whole result set with `protocolError` |
+| Join and split payloads of 16 MiB and larger | PR #136 (decode) + dinhanhthi `dblore-patches` 06823a0 (encode) | Rows / statements of 16 MiB or more were split into wire packets that the decoder did not re-join, and the encoder truncated the length of >= 16 MiB payloads |
+| Add COM_PING | written here | `MySQLDatabase.ping()`; there was no `COM_PING` |
+| Install connection handlers via channelInitializer | PR #121 | The server greeting could arrive before the pipeline was built and be dropped (connect timeout) |
+| Never leave a command, handshake or close promise unfulfilled on close/error | objectiveous `oneapp/patches-1.9.1` 26bbb89 + 4373814 (issue #141) | A command sent while the connection closed never completed its promise |
+| Make the connection handshake character set configurable | written here (issue #55) | `connect(..., characterSet:)`, default `.utf8mb4` (255); was hard-coded |
+
+Not in this patch set: multiple result sets (`SERVER_MORE_RESULTS_EXISTS`,
+PR #119) and query cancellation / `KILL QUERY`. `maximumPacketSize` on
+`connect` (PR #136) defaults to 256 MiB for received logical packets.

@@ -224,6 +224,11 @@ private final class MySQLQueryCommand: MySQLCommand, @unchecked Sendable { // th
         return try .response([.encode(prepare, capabilities: capabilities)])
     }
 
+    func cancel() {
+        self.state = .done
+        self.statementID = nil
+    }
+
     deinit {
         assert(self.statementID == nil, "Statement not closed: \(self.sql)")
         if self.statementID != nil {
