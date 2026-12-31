@@ -11,10 +11,11 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         password: String? = nil,
         tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
         serverHostname: String? = nil,
+        maximumPacketSize: Int = MySQLPacketDecoder.defaultMaximumPacketSize,
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
     ) -> EventLoopFuture<MySQLConnection> {
-      self.connect(to: socketAddress, username: username, database: database, password: password, tlsConfiguration: tlsConfiguration, enforceTLS: false, serverHostname: serverHostname, logger: logger, on: eventLoop)
+      self.connect(to: socketAddress, username: username, database: database, password: password, tlsConfiguration: tlsConfiguration, enforceTLS: false, serverHostname: serverHostname, maximumPacketSize: maximumPacketSize, logger: logger, on: eventLoop)
     }
 
     public static func connect(
@@ -25,6 +26,7 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
         enforceTLS: Bool,
         serverHostname: String? = nil,
+        maximumPacketSize: Int = MySQLPacketDecoder.defaultMaximumPacketSize,
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
     ) -> EventLoopFuture<MySQLConnection> {
@@ -43,7 +45,8 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
                 try channel.pipeline.syncOperations.addHandlers([
                     ByteToMessageHandler(MySQLPacketDecoder(
                         sequence: sequence,
-                        logger: logger
+                        logger: logger,
+                        maximumPacketSize: maximumPacketSize
                     )),
                     MessageToByteHandler(MySQLPacketEncoder(
                         sequence: sequence,
