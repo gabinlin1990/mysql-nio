@@ -1,4 +1,4 @@
-public final class MySQLPacketSequence {
+public final class MySQLPacketSequence: @unchecked Sendable { // touched only on the channel's event loop
     public var current: UInt8?
     
     public init() {
