@@ -206,7 +206,7 @@ print(data.time) // MySQLTime?
 
 ---
 
-## tDb fork patches (`gabinlin1990/mysql-nio`, tag `1.10.0-tdb.1`)
+## tDb fork patches (`gabinlin1990/mysql-nio`, tag `1.10.0-tdb.2`)
 
 This fork carries a small patch set on top of upstream 1.10.0 (`ebd1736`) for
 the [tDb](https://github.com/gabinlin1990/tDb) MySQL client. One commit per
@@ -220,7 +220,10 @@ fix, each naming its source; everything else is upstream as-is.
 | Install connection handlers via channelInitializer | PR #121 | The server greeting could arrive before the pipeline was built and be dropped (connect timeout) |
 | Never leave a command, handshake or close promise unfulfilled on close/error | objectiveous `oneapp/patches-1.9.1` 26bbb89 + 4373814 (issue #141) | A command sent while the connection closed never completed its promise |
 | Make the connection handshake character set configurable | written here (issue #55) | `connect(..., characterSet:)`, default `.utf8mb4` (255); was hard-coded |
+| Report result-set columns for zero-row result sets | written here (tDb) | `MySQLDatabase.simpleQuery(_:onColumns:onRow:)` (tag `1.10.0-tdb.2`): `simpleQuery` only returned rows, so a result set with zero rows (`SELECT … WHERE 1=0`) lost its column names. `onColumns` is called once per successful query — with the column definitions once the last one is decoded (before any row, zero rows or not), or with `[]` for a statement without a result set (OK packet); not called on an ERR packet |
 
 Not in this patch set: multiple result sets (`SERVER_MORE_RESULTS_EXISTS`,
 PR #119) and query cancellation / `KILL QUERY`. `maximumPacketSize` on
 `connect` (PR #136) defaults to 256 MiB for received logical packets.
+
+Tag `1.10.0-tdb.2` adds the zero-row column fix on top of `1.10.0-tdb.1`; all earlier patches are unchanged.

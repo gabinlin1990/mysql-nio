@@ -3,13 +3,35 @@ import NIOCore
 extension MySQLDatabase {
     public func simpleQuery(_ sql: String) -> EventLoopFuture<[MySQLRow]> {
         nonisolated(unsafe) var rows = [MySQLRow]()
-        return self.simpleQuery(sql) { row in
+        return self.simpleQuery(sql, onColumns: { _ in }) { row in
             rows.append(row)
         }.map { rows }
     }
     
     public func simpleQuery(_ sql: String, onRow: @escaping (MySQLRow) -> ()) -> EventLoopFuture<Void> {
-        let query = MySQLSimpleQueryCommand(sql: sql, onRow: onRow)
+        self.simpleQuery(sql, onColumns: { _ in }, onRow: onRow)
+    }
+
+    /// Runs `sql` over the text protocol and hands the result-set columns to
+    /// `onColumns` before the first row (tDb patch, tag `1.10.0-tdb.2`).
+    ///
+    /// A result set carries its column definitions even when it has zero rows
+    /// (`SELECT … WHERE 1 = 0`), so `onColumns` is the only way to learn the
+    /// column names of an empty result: `onRow` never fires for it.
+    ///
+    /// `onColumns` is called exactly once per successful query, in packet order:
+    /// - with the column definitions once the last one is decoded (before any
+    ///   `onRow` call), zero rows or not;
+    /// - with `[]` when the statement returned no result set (OK packet: DML,
+    ///   DDL, `SET`, …).
+    ///
+    /// It is not called when the server answers with an ERR packet.
+    public func simpleQuery(
+        _ sql: String,
+        onColumns: @escaping ([MySQLProtocol.ColumnDefinition41]) -> (),
+        onRow: @escaping (MySQLRow) -> ()
+    ) -> EventLoopFuture<Void> {
+        let query = MySQLSimpleQueryCommand(sql: sql, onColumns: onColumns, onRow: onRow)
         return self.send(query, logger: self.logger)
     }
 }
@@ -26,12 +48,18 @@ private final class MySQLSimpleQueryCommand: MySQLCommand, @unchecked Sendable {
     var state: State
     
     var columns: [MySQLProtocol.ColumnDefinition41]
+    let onColumns: ([MySQLProtocol.ColumnDefinition41]) -> ()
     let onRow: (MySQLRow) -> ()
     
-    init(sql: String, onRow: @escaping (MySQLRow) -> ()) {
+    init(
+        sql: String,
+        onColumns: @escaping ([MySQLProtocol.ColumnDefinition41]) -> (),
+        onRow: @escaping (MySQLRow) -> ()
+    ) {
         self.state = .ready
         self.sql = sql
         self.columns = []
+        self.onColumns = onColumns
         self.onRow = onRow
     }
     
@@ -55,6 +83,7 @@ private final class MySQLSimpleQueryCommand: MySQLCommand, @unchecked Sendable {
         case .ready:
             if packet.isOK {
                 self.state = .done
+                self.onColumns([])
                 return .done
             } else {
                 let res = try packet.decode(MySQLProtocol.COM_QUERY_Response.self, capabilities: capabilities)
@@ -65,7 +94,12 @@ private final class MySQLSimpleQueryCommand: MySQLCommand, @unchecked Sendable {
             let column = try packet.decode(MySQLProtocol.ColumnDefinition41.self, capabilities: capabilities)
             self.columns.append(column)
             if self.columns.count == numericCast(total) {
+                // All column definitions are in — report them before any row.
+                // A result set with zero rows still gets here (its next packet
+                // is the terminating OK/EOF), so `onColumns` is the only place
+                // a caller can learn the columns of an empty result.
                 self.state = .rows
+                self.onColumns(self.columns)
             }
             return .noResponse
         case .rows:
