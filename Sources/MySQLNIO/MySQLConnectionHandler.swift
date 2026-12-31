@@ -67,14 +67,14 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
                 self.logger.trace("Handle handshake packet")
                 try self.handleHandshake(context: context, packet: &packet, state: state)
             } catch {
-                state.done.fail(error)
+                self.failPendingState(with: error)
             }
         case .authenticating(let state):
             do {
                 self.logger.trace("Handle authentication packet")
                 try self.handleAuthentication(context: context, packet: &packet, state: state)
             } catch {
-                state.done.fail(error)
+                self.failPendingState(with: error)
             }
         case .commandPhase:
             if let current = self.queue.first {
@@ -87,6 +87,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
                 } catch {
                     self.queue.removeFirst()
                     self.commandState = .ready
+                    current.handler.cancel()
                     current.promise.fail(error)
                     self.sendEnqueuedCommandIfReady(context: context)
                 }
@@ -123,8 +124,9 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
                 maxPacketSize: 0,
                 characterSet: .utf8mb4
             )
+            let packet = try self.wrapOutboundOut(.encode(sslRequest, capabilities: []))
             let promise = context.channel.eventLoop.makePromise(of: Void.self)
-            try context.write(self.wrapOutboundOut(.encode(sslRequest, capabilities: [])), promise: promise)
+            context.write(packet, promise: promise)
             context.flush()
 
             promise.futureResult.assumeIsolated().flatMapThrowing {
@@ -386,6 +388,15 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
     
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         let command = self.unwrapOutboundIn(data)
+        // A command can reach the handler after the channel already went inactive (the isActive check in
+        // MySQLConnection.send ran off the event loop, before a racing close). activate() would then write
+        // its packet with no promise and the command's own promise would never complete (#141).
+        guard context.channel.isActive else {
+            command.handler.cancel()
+            command.promise.fail(MySQLError.closed)
+            promise?.succeed(())
+            return
+        }
         self.queue.append(command)
         self.sendEnqueuedCommandIfReady(context: context)
         promise?.succeed(())
@@ -399,6 +410,8 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
             return
         }
         guard let capabilities = self.serverCapabilities else {
+            self.queue.removeFirst()
+            command.handler.cancel()
             command.promise.fail(MySQLError.protocolError)
             return
         }
@@ -412,6 +425,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
         } catch {
             self.queue.removeFirst()
             self.commandState = .ready
+            command.handler.cancel()
             command.promise.fail(error)
             self.sendEnqueuedCommandIfReady(context: context)
         }
@@ -444,6 +458,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
             try self._close(context: context, mode: mode, promise: promise)
         } catch {
             self.errorCaught(context: context, error: error)
+            context.close(mode: mode, promise: promise)
         }
     }
     
@@ -487,21 +502,48 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
         }
     }
     
+    /// Fails the handshake / authentication `done` promise of a connection that goes away before it
+    /// finishes connecting, so it is not left unfulfilled (EventLoopFuture.deinit crashes on that).
+    private func failPendingState(with error: any Error) {
+        switch self.state {
+        case .handshake(let state):
+            self.state = .commandPhase
+            state.done.fail(error)
+        case .authenticating(let state):
+            self.state = .commandPhase
+            state.done.fail(error)
+        case .commandPhase:
+            break
+        }
+    }
+
     func channelInactive(context: ChannelHandlerContext) {
+        self.failPendingState(with: MySQLError.closed)
+        self.commandState = .ready
         while let next = self.queue.popLast() {
+            next.handler.cancel()
+            next.promise.fail(MySQLError.closed)
+        }
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.failPendingState(with: MySQLError.closed)
+        self.commandState = .ready
+        while let next = self.queue.popLast() {
+            next.handler.cancel()
             next.promise.fail(MySQLError.closed)
         }
     }
     
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         switch self.state {
-        case .handshake(let state):
-            state.done.fail(error)
-        case .authenticating(let state):
-            state.done.fail(error)
+        case .handshake, .authenticating:
+            self.failPendingState(with: error)
         case .commandPhase:
             if let current = self.queue.first {
                 self.queue.removeFirst()
+                self.commandState = .ready
+                current.handler.cancel()
                 current.promise.fail(error)
             }
         }

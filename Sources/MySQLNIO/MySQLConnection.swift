@@ -42,7 +42,8 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
                     channel.close(mode: .all, promise: nil)
                 }
                 return channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandlers([
+                    do {
+                        try channel.pipeline.syncOperations.addHandlers([
                         ByteToMessageHandler(MySQLPacketDecoder(
                             sequence: sequence,
                             logger: logger,
@@ -62,7 +63,12 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
                             done: done
                         )), sequence: sequence),
                         ErrorHandler()
-                    ], position: .last)
+                        ], position: .last)
+                    } catch {
+                        // The handshake promise must not be left unfulfilled if the pipeline could not be built.
+                        done.fail(error)
+                        throw error
+                    }
                 }
             }
 
@@ -108,8 +114,14 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
             handler: command,
             promise: promise
         )
-        return self.channel.write(c)
-            .flatMap { promise.futureResult }
+        let writeFuture = self.channel.write(c)
+        writeFuture.whenFailure { error in
+            // The write failed (e.g. the channel closed between the isActive check and the write reaching
+            // the handler): fail the command's promise instead of leaving it unfulfilled forever (#141).
+            c.handler.cancel()
+            c.promise.fail(error)
+        }
+        return writeFuture.flatMap { promise.futureResult }
     }
     
     public func withConnection<T>(_ closure: @escaping (MySQLConnection) -> EventLoopFuture<T>) -> EventLoopFuture<T> {
