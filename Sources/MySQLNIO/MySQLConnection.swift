@@ -12,10 +12,11 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         tlsConfiguration: TLSConfiguration? = .makeClientConfiguration(),
         serverHostname: String? = nil,
         maximumPacketSize: Int = MySQLPacketDecoder.defaultMaximumPacketSize,
+        characterSet: MySQLProtocol.CharacterSet = .utf8mb4,
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
     ) -> EventLoopFuture<MySQLConnection> {
-      self.connect(to: socketAddress, username: username, database: database, password: password, tlsConfiguration: tlsConfiguration, enforceTLS: false, serverHostname: serverHostname, maximumPacketSize: maximumPacketSize, logger: logger, on: eventLoop)
+      self.connect(to: socketAddress, username: username, database: database, password: password, tlsConfiguration: tlsConfiguration, enforceTLS: false, serverHostname: serverHostname, maximumPacketSize: maximumPacketSize, characterSet: characterSet, logger: logger, on: eventLoop)
     }
 
     public static func connect(
@@ -27,9 +28,13 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
         enforceTLS: Bool,
         serverHostname: String? = nil,
         maximumPacketSize: Int = MySQLPacketDecoder.defaultMaximumPacketSize,
+        characterSet: MySQLProtocol.CharacterSet = .utf8mb4,
         logger: Logger = .init(label: "codes.vapor.mysql"),
         on eventLoop: any EventLoop
     ) -> EventLoopFuture<MySQLConnection> {
+        // `characterSet` is the one-byte collation id the connection handshake announces
+        // (SSLRequest and HandshakeResponse41). It decides how the server interprets and
+        // sends string data on this connection. Default: 255 = utf8mb4_0900_ai_ci.
         let sequence = MySQLPacketSequence()
         let done = eventLoop.makePromise(of: Void.self)
 
@@ -60,6 +65,7 @@ public final class MySQLConnection: MySQLDatabase, Sendable {
                             tlsConfiguration: tlsConfiguration,
                             enforceTLS: enforceTLS,
                             serverHostname: serverHostname,
+                            characterSet: characterSet,
                             done: done
                         )), sequence: sequence),
                         ErrorHandler()

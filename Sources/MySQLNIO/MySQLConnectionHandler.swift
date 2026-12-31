@@ -27,6 +27,8 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
         let tlsConfiguration: TLSConfiguration?
         let enforceTLS: Bool
         let serverHostname: String?
+        /// The collation id sent in SSLRequest / HandshakeResponse41 (one byte, see `Protocol::CharacterSet`).
+        var characterSet: MySQLProtocol.CharacterSet = .utf8mb4
         let done: EventLoopPromise<Void>
     }
     
@@ -122,7 +124,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
             let sslRequest = MySQLProtocol.SSLRequest(
                 capabilities: capabilities,
                 maxPacketSize: 0,
-                characterSet: .utf8mb4
+                characterSet: state.characterSet
             )
             let packet = try self.wrapOutboundOut(.encode(sslRequest, capabilities: []))
             let promise = context.channel.eventLoop.makePromise(of: Void.self)
@@ -246,7 +248,7 @@ final class MySQLConnectionHandler: ChannelDuplexHandler {
         let res = MySQLPacket.HandshakeResponse41(
             capabilities: .clientDefault,
             maxPacketSize: 0,
-            characterSet: .utf8mb4,
+            characterSet: state.characterSet,
             username: state.username,
             authResponse: hash,
             database: state.database,
