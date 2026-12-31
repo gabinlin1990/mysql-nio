@@ -435,6 +435,51 @@ struct MySQLNIOTests {
         try? await serverChannel.close(mode: .all)
     }
 
+    /// tDb patch (`1.10.0-tdb.2`): a real server's zero-row result set still
+    /// hands its column definitions to `onColumns`.
+    @Test
+    func simpleQueryReportsColumnsForZeroRowResultSet() async throws {
+        let conn = try await MySQLConnection.test()
+        do {
+            nonisolated(unsafe) var columnSets: [[String]] = []
+            nonisolated(unsafe) var rows = 0
+            try await conn.simpleQuery(
+                "SELECT 1 AS a, 2 AS b WHERE 1=0",
+                onColumns: { columns in columnSets.append(columns.map(\.name)) },
+                onRow: { _ in rows += 1 }
+            ).get()
+            #expect(columnSets == [["a", "b"]])
+            #expect(rows == 0)
+
+            // Non-empty result set: columns first, then each row, once each.
+            nonisolated(unsafe) var events: [String] = []
+            try await conn.simpleQuery(
+                "SELECT 1 AS a UNION ALL SELECT 2",
+                onColumns: { columns in events.append("cols:" + columns.map(\.name).joined(separator: ",")) },
+                onRow: { row in
+                    let values = row.values.map { $0.flatMap { String(buffer: $0) } ?? "NULL" }.joined(separator: ",")
+                    events.append("row:" + values)
+                }
+            ).get()
+            #expect(events == ["cols:a", "row:1", "row:2"])
+
+            // Statement without a result set (OK packet): `onColumns([])` once.
+            nonisolated(unsafe) var okColumns: [[String]] = []
+            nonisolated(unsafe) var okRows = 0
+            try await conn.simpleQuery(
+                "SET @tdb_zero_row_probe = 1",
+                onColumns: { columns in okColumns.append(columns.map(\.name)) },
+                onRow: { _ in okRows += 1 }
+            ).get()
+            #expect(okColumns == [[]])
+            #expect(okRows == 0)
+        } catch {
+            try? await conn.close().get()
+            throw error
+        }
+        try await conn.close().get()
+    }
+
     @Test
     func enforcedTLS() async throws {
         // Easier to use a mock server than to require a test one to be configured to ignore TLS.
